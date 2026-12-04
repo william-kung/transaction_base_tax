@@ -1,0 +1,148 @@
+{
+ "actions": [],
+ "allow_rename": 0,
+ "creation": "2026-12-04 10:00:00.000000",
+ "description": "Controls the optional transaction-level tax calculation. Leave disabled for stock ERPNext behaviour.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "enabled",
+  "calculation_base_section",
+  "default_calculation_base",
+  "net_total_section",
+  "net_total_policy",
+  "net_total_search_window",
+  "row_handling_section",
+  "move_actual_rows_to_end",
+  "reconcile_base_currency_rows",
+  "skip_single_item_and_tax_row",
+  "applicability_section",
+  "applicable_document_types",
+  "troubleshooting_section",
+  "enable_debug"
+ ],
+ "fields": [
+  {
+   "default": "0",
+   "description": "Master switch. When disabled the tax calculator is never replaced and ERPNext behaves exactly as shipped.",
+   "fieldname": "enabled",
+   "fieldtype": "Check",
+   "label": "Enabled"
+  },
+  {
+   "fieldname": "calculation_base_section",
+   "fieldtype": "Section Break",
+   "label": "Calculation Base"
+  },
+  {
+   "default": "Item Base",
+   "description": "Applied to tax rows whose <b>Tax Calculation Base</b> is left blank. Set to <b>Transaction Base</b> to reinterpret existing tax templates without a data migration.",
+   "fieldname": "default_calculation_base",
+   "fieldtype": "Select",
+   "label": "Default Tax Calculation Base",
+   "options": "\nItem Base\nTransaction Base"
+  },
+  {
+   "fieldname": "net_total_section",
+   "fieldtype": "Section Break",
+   "label": "Net Total Policy"
+  },
+  {
+   "default": "Round Tax Only",
+   "description": "<b>Round Tax Only</b>: the tax is rounded once on the transaction total and the grand total may end in a fraction.<br><b>Absorb In Net Total</b>: the net total absorbs the difference so the grand total stays exactly as entered.<br><b>Absorb In Rounding Adjustment</b>: the difference is posted to the Round Off account.",
+   "fieldname": "net_total_policy",
+   "fieldtype": "Select",
+   "label": "Net Total Policy",
+   "options": "\nRound Tax Only\nAbsorb In Net Total\nAbsorb In Rounding Adjustment"
+  },
+  {
+   "default": "5",
+   "depends_on": "eval:doc.net_total_policy==\"Absorb In Net Total\"",
+   "description": "How far either side of the algebraically solved net total to search for a candidate that eliminates the rounding adjustment.",
+   "fieldname": "net_total_search_window",
+   "fieldtype": "Int",
+   "label": "Net Total Search Window"
+  },
+  {
+   "fieldname": "row_handling_section",
+   "fieldtype": "Section Break",
+   "label": "Row Handling"
+  },
+  {
+   "default": "0",
+   "description": "Move fixed <b>Actual</b> rows (withholding, NHI style deductions) after the percentage rows so an inclusive tax applies to the net first.",
+   "fieldname": "move_actual_rows_to_end",
+   "fieldtype": "Check",
+   "label": "Move Actual Rows To The End"
+  },
+  {
+   "default": "1",
+   "description": "Re-cut the company-currency columns so foreign currency documents post balanced GL entries.",
+   "fieldname": "reconcile_base_currency_rows",
+   "fieldtype": "Check",
+   "label": "Reconcile Base Currency Rows"
+  },
+  {
+   "default": "1",
+   "description": "Skip documents that have a single item and a single tax row, where item-base and transaction-base results cannot differ meaningfully.",
+   "fieldname": "skip_single_item_and_tax_row",
+   "fieldtype": "Check",
+   "label": "Skip Single Item And Tax Row"
+  },
+  {
+   "fieldname": "applicability_section",
+   "fieldtype": "Section Break",
+   "label": "Applicability"
+  },
+  {
+   "description": "Document types that participate. Leave empty to fall back to Sales Invoice.",
+   "fieldname": "applicable_document_types",
+   "fieldtype": "Table",
+   "label": "Applicable Document Types",
+   "options": "Transaction Base Tax Document Type"
+  },
+  {
+   "collapsible": 1,
+   "fieldname": "troubleshooting_section",
+   "fieldtype": "Section Break",
+   "label": "Troubleshooting"
+  },
+  {
+   "default": "0",
+   "description": "Log every normalization pass to the <b>transaction_base_tax</b> logger.",
+   "fieldname": "enable_debug",
+   "fieldtype": "Check",
+   "label": "Enable Debug Logging"
+  }
+ ],
+ "grid_page_length": 50,
+ "index_web_pages_for_search": 1,
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-04 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "Transaction Base Tax",
+ "name": "Transaction Base Tax Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "email": 1,
+   "print": 1,
+   "read": 1,
+   "role": "Administrator",
+   "share": 1,
+   "write": 1
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

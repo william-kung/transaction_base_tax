@@ -29,7 +29,7 @@ item-wise split that provably sums back to it.
 
 ```bash
 cd frappe-bench
-bench get-app https://github.com/<org>/transaction_base_tax
+bench get-app https://github.com/william-kung/transaction_base_tax
 bench --site <site> install-app transaction_base_tax
 ```
 

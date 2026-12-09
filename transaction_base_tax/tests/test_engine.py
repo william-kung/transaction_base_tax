@@ -12,7 +12,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
 from transaction_base_tax.taxes.engine import apply_transaction_base, get_applied_policy, should_process
-from transaction_base_tax.taxes.policies import POLICY_ABSORB_IN_NET
+from transaction_base_tax.taxes.policies import ITEM_BASE, POLICY_ABSORB_IN_NET, TRANSACTION_BASE
 
 from .utils import (
 	assert_invariants,
@@ -195,4 +195,23 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 		with settings():
 			doc = make_invoice([tax_row(account=self.accounts[0])], amounts=(100,), calculate=False)
 			self.assertFalse(should_process(doc))
+
+	def test_all_item_base_rows_are_left_to_erpnext(self):
+		with settings():
+			doc = make_invoice(
+				[tax_row(rate=5.0, base=ITEM_BASE, account=self.accounts[0])],
+				calculate=False,
+			)
+			self.assertFalse(should_process(doc))
+
+	def test_a_mixed_table_is_processed(self):
+		with settings():
+			doc = make_invoice(
+				[
+					tax_row(rate=5.0, base=ITEM_BASE, account=self.accounts[0]),
+					tax_row(rate=5.0, base=TRANSACTION_BASE, account=self.accounts[1]),
+				],
+				calculate=False,
+			)
+			self.assertTrue(should_process(doc))
 

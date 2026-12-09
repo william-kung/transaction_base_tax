@@ -11,10 +11,3 @@ def check_app_permission():
 	return bool(
 		set(frappe.get_roles()) & {"System Manager", "Accounts Manager", "Accounts User"}
 	)
-
-
-def is_enabled():
-	"""True when the site has switched transaction-level tax on."""
-	from transaction_base_tax.taxes.policies import get_settings
-
-	return bool(get_settings().enabled)

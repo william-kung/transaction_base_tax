@@ -53,6 +53,10 @@ def should_process(doc):
 	if all(tax.charge_type == "Actual" for tax in doc.taxes):
 		return False
 
+	# Every row opted out to ERPNext's own per-line tax: leave the document alone.
+	if not any(policies.is_transaction_base(doc, tax) for tax in doc.taxes):
+		return False
+
 	# A single line with a single tax row cannot differ meaningfully.
 	if len(doc.taxes) < 2 and len(doc.items) < 2:
 		return False

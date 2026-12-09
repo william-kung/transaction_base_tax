@@ -1,14 +1,12 @@
-"""Policy seam and the settings singleton accessor.
+"""Policy and the settings singleton accessor.
 
 Only one thing is user-configurable: ``Transaction Base Tax Settings.enabled``.
-When it is ticked, every tax row is computed once on the transaction total and
-the result is distributed back to the lines with largest remainder. Everything
-else — net-total absorption, moving ``Actual`` rows to the end, base-currency
-reconciliation, skipping single-line documents — is fixed behaviour.
-
-The single seam :func:`is_transaction_base` is where the planned per-row
-``Transaction Base`` / ``Item Base`` selector will plug in. It returns ``True``
-for every row today.
+When it is ticked, a tax row whose **Tax Calculation Base** is *Transaction Base*
+(the default) is computed once on the transaction total and the result is
+distributed back to the lines with largest remainder; a row set to *Item Base*
+keeps ERPNext's per-line tax. Everything else — net-total absorption, moving
+``Actual`` rows to the end, base-currency reconciliation, skipping single-line
+documents — is fixed behaviour.
 """
 
 import frappe
@@ -16,10 +14,13 @@ from frappe import cint
 
 SETTINGS_DOCTYPE = "Transaction Base Tax Settings"
 
-# Kept for the planned per-row selector and for readable call sites.
+# Per-row selector on the tax row.
 ITEM_BASE = "Item Base"
 TRANSACTION_BASE = "Transaction Base"
+CALCULATION_BASES = (ITEM_BASE, TRANSACTION_BASE)
+ROW_BASE_FIELD = "custom_tax_calculation_base"
 
+POLICY_ROUND_TAX = "Round Tax Only"
 POLICY_ABSORB_IN_NET = "Absorb In Net Total"
 
 # Fixed behaviour (not user settings).
@@ -57,18 +58,37 @@ def get_settings():
 	return settings
 
 
+def get_row_calculation_base(tax):
+	"""The row's calculation base; blank or unknown means *Transaction Base*."""
+	base = (tax.get(ROW_BASE_FIELD) or "").strip()
+	return base if base in CALCULATION_BASES else TRANSACTION_BASE
+
+
 def is_transaction_base(doc, tax):
 	"""Whether this row is computed on the transaction total.
 
-	Every row is transaction-base today. This is the seam for the planned
-	per-row ``Transaction Base`` / ``Item Base`` selector: when it lands, this
-	reads the row's field instead of returning ``True``.
+	``Item Base`` opts the row out to ERPNext's per-line tax; a blank selector
+	(or anything unrecognised) inherits the transaction-base default.
 	"""
-	return True
+	return get_row_calculation_base(tax) == TRANSACTION_BASE
 
 
 def resolve_net_total_policy(doc):
-	"""Return the effective net-total policy (always *Absorb In Net Total*)."""
+	"""Return the effective net-total policy for this document.
+
+	The baseline is *Absorb In Net Total*, where the net total is re-derived to
+	absorb the rounding residual. That is only coherent when every percentage row
+	is transaction base: an item-base row was already computed against the original
+	net total, so re-deriving the net would leave it stale. When such a row shares
+	the table we degrade to *Round Tax Only*, which never moves the net total and
+	lets any residual land in *Rounding Adjustment*.
+	"""
+	for tax in doc.get("taxes") or []:
+		if tax.charge_type == "Actual":
+			continue
+		if not is_transaction_base(doc, tax):
+			return POLICY_ROUND_TAX
+
 	return POLICY_ABSORB_IN_NET
 
 

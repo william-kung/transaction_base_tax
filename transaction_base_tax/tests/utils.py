@@ -106,6 +106,7 @@ def tax_row(
 	charge_type="On Net Total",
 	description=None,
 	account=None,
+	base=None,
 	**kwargs,
 ):
 	row = {
@@ -118,6 +119,8 @@ def tax_row(
 		# fixtures mirror the field default instead of leaving it blank.
 		"category": "Total",
 	}
+	if base is not None:
+		row["custom_tax_calculation_base"] = base
 	row.update(kwargs)
 	return row
 

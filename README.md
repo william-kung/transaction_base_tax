@@ -49,23 +49,29 @@ bench --site <site> install-app transaction_base_tax
 The app installs **disabled**. Open *Transaction Base Tax Settings* and tick
 **Enabled** when you are ready — that is the only setting.
 
-Seeding never re-enables a site that was turned off on purpose: `after_install`
-writes the shipped default once, `after_migrate` only creates the settings row if
-it is missing, and `seed_settings(overwrite=True)` refuses to touch a settings row
-that is already enabled unless `force=True` is passed.
-
 ## Behaviour
 
-Once **Enabled** is ticked, every tax row is transaction-base; there is no per-row
-selector to configure. The rest of the pass is fixed Taiwan behaviour:
+Once **Enabled** is ticked, a tax row's **Tax Calculation Base** decides how it is
+computed (`custom_tax_calculation_base` on *Sales Taxes and Charges*):
+
+| Tax Calculation Base | Behaviour |
+| --- | --- |
+| **Transaction Base** (blank / default) | Tax computed once on the taxable total, then prorated to the lines with the same largest remainder |
+| **Item Base** | Stock ERPNext: tax computed per line and summed |
+
+The rest of the pass is fixed behaviour:
 
 | Behaviour | Value |
 | --- | --- |
-| Tax computation | Once on the taxable total, then prorated to the lines with largest remainder |
 | Residual | Absorbed into the net total where possible; the remainder goes to *Rounding Adjustment* (the Round Off account) |
 | `Actual` rows | Moved after the percentage rows so an inclusive tax applies to the net first |
 | Company-currency columns | Re-cut so foreign-currency documents post balanced GL entries |
 | Single item + single tax row | Skipped — the two bases cannot differ meaningfully |
+
+When a table mixes Item Base and Transaction Base percentage rows, the net total
+is no longer re-derived (the Item Base rows were already computed against it), so
+the pass falls back to *Round Tax Only* and any residual lands in *Rounding
+Adjustment*.
 
 ## Settings
 
@@ -73,9 +79,7 @@ selector to configure. The rest of the pass is fixed Taiwan behaviour:
 | --- | --- |
 | **Enabled** | Master switch. Disabled = stock ERPNext, byte for byte. |
 
-Nothing else is configurable. If a per-row **Item Base / Transaction Base**
-selector is needed later, the seam is `taxes/policies.py::is_transaction_base`,
-which currently returns `True` for every row.
+Nothing else is configurable; the per-row selector lives on the tax row.
 
 ## How it hooks in
 
@@ -181,8 +185,8 @@ transaction_base_tax/
 ├── overrides/
 │   └── taxes_and_totals.py   # regional override: update_itemised_tax_data + get_itemised_tax_breakup_data
 ├── setup/
-│   ├── custom_fields.py      # extension point (empty today; the future per-row selector lives here)
-│   └── install.py            # after_install / after_migrate
+│   ├── custom_fields.py      # the per-row Tax Calculation Base selector
+│   └── install.py            # after_install / after_migrate -> sync the field
 ├── taxes/
 │   ├── currency.py           # currency-precision helpers
 │   ├── distribution.py       # largest-remainder allocator (pure)
@@ -197,9 +201,9 @@ transaction_base_tax/
     ├── test_distribution.py  # allocator in isolation
     ├── test_engine.py        # whole-document pass
     ├── test_reconcile.py     # company-currency reconciliation
-    ├── test_policies.py      # settings + the per-row base seam
+    ├── test_policies.py      # settings + per-row base selection and degradation
     ├── test_hooks.py         # regional override registration
-    ├── test_install.py       # seeding only ever touches `enabled`
+    ├── test_custom_fields.py # the Tax Calculation Base selector is declared/created
     ├── test_coupled_allocation.py  # a line's tax follows its own taxable base
     ├── test_sales_invoice.py # end-to-end, real Sales Invoice
     └── test_purchase_invoice.py  # end-to-end, real Purchase Invoice + withholding

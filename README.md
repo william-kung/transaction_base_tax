@@ -6,18 +6,17 @@ with a deterministic largest-remainder allocator, so the item-wise breakup alway
 adds up to the tax row exactly and each line keeps the gross total it was entered
 with.
 
+Also fix the itemized tax breakup allocation.
+
 The app plugs into ERPNext's **regional override** hooks (registered by the
-consuming app — see [Activating in your own app](#activating-in-your-own-app)),
-so it covers every doctype that renders the itemised tax breakup — no doctype list
-to maintain. It does nothing until you switch it on.
+consuming app — see [Activating in your own app](#activating-in-your-own-app)).
 
 ## Why
 
-ERPNext rounds the tax of every line independently and sums the rounded values.
-On a transaction with many small lines — or a currency without a minor unit such
-as TWD or JPY — that sum drifts from the tax that is actually due on the
-transaction total. The difference shows up as a rounding line the user has to
-explain, and the printed item-wise breakup no longer matches the tax row.
+ERPNext calculates VAT on item level, nonetheless some countries, e.g. Taiwan, 
+derive VAT on transaction level instead.  If the currency is without a minor unit such
+as TWD or JPY — the VAT caculated from transaction level can deviate from sum of
+VATs calculated from itemized level.
 
 Transaction-base tax inverts the order:
 
@@ -46,36 +45,20 @@ bench get-app https://github.com/william-kung/transaction_base_tax
 bench --site <site> install-app transaction_base_tax
 ```
 
-The app installs **disabled**. Open *Transaction Base Tax Settings* and tick
-**Enabled** when you are ready — that is the only setting.
+```python
 
-Seeding never re-enables a site that was turned off on purpose: `after_install`
-writes the shipped default once, `after_migrate` only creates the settings row if
-it is missing, and `seed_settings(overwrite=True)` refuses to touch a settings row
-that is already enabled unless `force=True` is passed.
-
-## Behaviour
-
-Once **Enabled** is ticked, every tax row is transaction-base; there is no per-row
-selector to configure. The rest of the pass is fixed Taiwan behaviour:
-
-| Behaviour | Value |
-| --- | --- |
-| Tax computation | Once on the taxable total, then prorated to the lines with largest remainder |
-| Residual | Absorbed into the net total where possible; the remainder goes to *Rounding Adjustment* (the Round Off account) |
-| `Actual` rows | Moved after the percentage rows so an inclusive tax applies to the net first |
-| Company-currency columns | Re-cut so foreign-currency documents post balanced GL entries |
-| Single item + single tax row | Skipped — the two bases cannot differ meaningfully |
-
-## Settings
-
-| Setting | Purpose |
-| --- | --- |
-| **Enabled** | Master switch. Disabled = stock ERPNext, byte for byte. |
-
-Nothing else is configurable. If a per-row **Item Base / Transaction Base**
-selector is needed later, the seam is `taxes/policies.py::is_transaction_base`,
-which currently returns `True` for every row.
+# in hooks.py.  replace <country> with your country.
+regional_overrides = {
+    "<country>": {
+        "erpnext.controllers.taxes_and_totals.update_itemised_tax_data": (
+            "transaction_base_tax.overrides.taxes_and_totals.update_itemised_tax_data"
+        ),
+        "erpnext.controllers.taxes_and_totals.get_itemised_tax_breakup_data": (
+            "transaction_base_tax.overrides.taxes_and_totals.get_itemised_tax_breakup_data"
+        ),
+    }
+}
+```
 
 ## How it hooks in
 
@@ -101,25 +84,8 @@ passthrough to ERPNext's own aggregation.
 
 ## Activating in your own app
 
-`transaction_base_tax` is inert until an app registers its override functions for
-the region those companies live in. In your app's `hooks.py`:
+`transaction_base_tax` is inert until an app registers its override functions for the region those companies live in. In your app's `hooks.py`:
 
-```python
-regional_overrides = {
-    "Taiwan": {
-        "erpnext.controllers.taxes_and_totals.update_itemised_tax_data": (
-            "transaction_base_tax.overrides.taxes_and_totals.update_itemised_tax_data"
-        ),
-        "erpnext.controllers.taxes_and_totals.get_itemised_tax_breakup_data": (
-            "transaction_base_tax.overrides.taxes_and_totals.get_itemised_tax_breakup_data"
-        ),
-    }
-}
-```
-
-Use the region name ERPNext resolves from the company's `country`. Then tick
-**Enabled** in *Transaction Base Tax Settings*. `taiwan_localization` already does
-this for the Taiwan region.
 
 ## ERPNext behaviours worth knowing
 
@@ -180,9 +146,6 @@ not bugs in this app, and several of them are pinned by tests.
 transaction_base_tax/
 ├── overrides/
 │   └── taxes_and_totals.py   # regional override: update_itemised_tax_data + get_itemised_tax_breakup_data
-├── setup/
-│   ├── custom_fields.py      # extension point (empty today; the future per-row selector lives here)
-│   └── install.py            # after_install / after_migrate
 ├── taxes/
 │   ├── currency.py           # currency-precision helpers
 │   ├── distribution.py       # largest-remainder allocator (pure)

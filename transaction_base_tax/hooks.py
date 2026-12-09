@@ -21,19 +21,6 @@ add_to_apps_screen = [
 	}
 ]
 
-# Installation
-# ------------
-
-after_install = "transaction_base_tax.setup.install.after_install"
-after_migrate = "transaction_base_tax.setup.install.after_migrate"
-
-# Regional Overrides
-# ------------------
-# This app is a country-neutral engine: it ships the regional-override functions
-# in `transaction_base_tax.overrides.taxes_and_totals` but does NOT register them
-# here. A consuming app activates it by pointing its own `regional_overrides` at
-# those functions for the region its companies live in (see the README).
-# `taiwan_localization` does this for the Taiwan region.
 
 # Automatically update python controller files with type annotations for this app.
 export_python_type_annotations = True

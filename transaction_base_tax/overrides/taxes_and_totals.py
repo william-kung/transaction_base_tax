@@ -19,6 +19,9 @@ from transaction_base_tax.taxes.engine import apply_transaction_base
 
 
 def update_itemised_tax_data(doc):
+	if not frappe.db.get_single_value("Transaction Base Tax Settings", "enabled"):
+		return 
+	
 	"""Regional mutating hook: re-cut the rows on the transaction taxable total.
 
 	``apply_transaction_base`` is idempotent, so running it here as well as in
@@ -35,8 +38,10 @@ def get_itemised_tax_breakup_data(doc):
 	printed table. When the pass is disabled it is a transparent passthrough to
 	ERPNext's own aggregation.
 	"""
-	apply_transaction_base(doc)
-
+	
+	if frappe.db.get_single_value("Transaction Base Tax Settings", "enabled"):
+		apply_transaction_base(doc)
+		 
 	itemised_tax = get_itemised_tax(doc)
 	itemised_tax_data = []
 	for item_code, taxes in itemised_tax.items():

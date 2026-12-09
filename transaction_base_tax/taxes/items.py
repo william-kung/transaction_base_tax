@@ -217,6 +217,30 @@ def _coupling_sign(tax):
 	return -1.0 if getattr(tax, "add_deduct_tax", None) == "Deduct" else 1.0
 
 
+def _coupled_base_key(tax):
+	"""Identify transaction-base rows that share one taxable base.
+
+	Several inclusive ``On Net Total`` rows (e.g. 5% + 5% on the same net) are a
+	single tax split across rows: their per-line rounding residuals have to be
+	spread over the whole group, not stacked on the same line row after row.
+
+	``On Previous Row Amount`` / ``On Previous Row Total`` resolve a *distinct*
+	base (the referenced row), and each reference is a single row, so keying by
+	the referenced row keeps their behaviour unchanged: a group never carries
+	more than one row and the carry-over is a no-op.
+
+	``Actual`` / ``On Item Quantity`` are not rate-on-base at all and return
+	``None``.
+	"""
+	if tax.charge_type == "On Net Total":
+		return ("net",)
+	if tax.charge_type == "On Previous Row Total":
+		return ("total", cint(tax.row_id))
+	if tax.charge_type == "On Previous Row Amount":
+		return ("amount", cint(tax.row_id))
+	return None
+
+
 def _allocated_base(rec, tax, running):
 	"""Return the base this line actually received for a rate-based row.
 
@@ -239,24 +263,34 @@ def _allocated_base(rec, tax, running):
 
 
 def couple_floors_to_allocated_base(doc, tax, ref_items, running):
-	"""Re-derive each line's floor/remainder from the base it was allocated.
+	"""Prorate the transaction tax across the lines by their allocated base.
+
+	The tax row is computed once on the transaction total, so a line's exact
+	share is that rounded figure prorated by the base the line received:
+	``target * base / sum(base)``. Deriving it as ``base * rate`` instead rounds
+	every line independently and drifts from the transaction figure; prorating
+	keeps the line split summing to exactly the row amount before the
+	largest-remainder pass hands back the minor units.
 
 	Returns ``False`` for charge types that are not rate-on-base, leaving the
-	floors computed by ``add_floor_and_remainders`` untouched.
+	floors computed by ``add_floor_and_remainders`` untouched (which is the
+	item-base path the future per-row selector will use).
 	"""
 	if tax.charge_type not in COUPLED_CHARGE_TYPES:
 		return False
 
 	amount_precision = get_tax_rounding_precision(doc)
 	scale = 10 ** max(amount_precision, 0)
-	rate = flt(tax.rate) / 100 * _coupling_sign(tax)
+	target = flt(signed_tax_amount_for_total(doc, tax, tax.tax_amount))
 
+	bases = []
 	for rec in ref_items:
 		base = _allocated_base(rec, tax, running)
-		if base is None:
-			continue
+		bases.append((rec, flt(base) if base is not None else 0.0))
+	total_base = sum(base for _, base in bases)
 
-		exact_amount = base * rate
+	for rec, base in bases:
+		exact_amount = (target * base / total_base) if total_base else 0.0
 		floor = math.floor(exact_amount * scale) / scale
 		rec["amount_floor"] = flt(floor, amount_precision)
 		rec["amount_remainder"] = flt(exact_amount - floor, 12)
@@ -351,6 +385,13 @@ def adjust_itemized_amount(doc):
 	Each line's tax is derived from the taxable base that line was allocated,
 	never from the document-wide ratio, so a larger base can no longer end up
 	carrying the smaller tax share.
+
+	Rows that share a taxable base are allocated as one group: the largest-
+	remainder residual of row N is carried into row N+1 as a per-line rounding
+	debt, so the extra minor units are spread across the lines instead of
+	stacking on the same line. Without it two inclusive 5% rows on a 909 / 908
+	base both hand their extra unit to the 909 line, and that line's gross total
+	comes out a whole unit high while the other comes out a unit low.
 	"""
 	add_floor_and_remainders(doc)
 	tax_precision = get_tax_rounding_precision(doc)
@@ -358,6 +399,10 @@ def adjust_itemized_amount(doc):
 	# Running allocated values, needed by `On Previous Row *` rows. The whole
 	# table is walked in `idx` order so the cascade always sees final figures.
 	running = {"amount": {}, "total": {}}
+
+	# Per (base group, line) accumulated rounding error, in currency units:
+	# positive means the line has already received more than its exact share.
+	carryover = {}
 
 	for tax in sorted(doc.taxes, key=lambda row: cint(row.idx)):
 		ref_items = [tx for tx in doc._item_wise_tax_details if tx.get("tax") == tax]
@@ -367,63 +412,115 @@ def adjust_itemized_amount(doc):
 		transaction_base = is_transaction_base(doc, tax)
 
 		if transaction_base:
-			couple_floors_to_allocated_base(doc, tax, ref_items, running)
+			coupled = couple_floors_to_allocated_base(doc, tax, ref_items, running)
+			base_key = _coupled_base_key(tax) if coupled else None
+
+			remainder_field = "amount_remainder"
+			if base_key is not None:
+				# Pay back the rounding debt of earlier rows in the same group:
+				# a line that got the extra unit before drops in the ranking.
+				for rec in ref_items:
+					item_key = _item_key(rec.get("item"))
+					rec["amount_remainder_effective"] = flt(
+						flt(rec.get("amount_remainder"))
+						- carryover.get((base_key, item_key), 0.0),
+						12,
+					)
+				remainder_field = "amount_remainder_effective"
+
 			distribute_largest_remainder(
 				ref_items=ref_items,
 				target_total=signed_tax_amount_for_total(doc, tax, tax.tax_amount),
 				value_field="amount",
 				floor_field="amount_floor",
-				remainder_field="amount_remainder",
+				remainder_field=remainder_field,
 				precision=tax_precision,
 			)
+
+			if base_key is not None:
+				for rec in ref_items:
+					item_key = _item_key(rec.get("item"))
+					exact = flt(rec.get("amount_floor")) + flt(rec.get("amount_remainder"))
+					carryover[(base_key, item_key)] = flt(flt(rec.get("amount")) - exact, 12)
 
 		track_allocated_running_totals(tax, ref_items, running)
 
 
-def check_coupling(doc, tax, ref_items, tax_precision):
-	"""Return the coupling faults of one row (empty list when consistent).
+def _coupled_base_groups(doc):
+	"""Group the transaction-base coupled rows by the base they share."""
+	groups = {}
+	for tax in sorted(doc.taxes, key=lambda row: cint(row.idx)):
+		if not is_transaction_base(doc, tax):
+			continue
+		key = _coupled_base_key(tax)
+		if key is None:
+			continue
+		groups.setdefault(key, []).append(tax)
+	return groups
 
-	Two things are asserted: a line's tax must match its own taxable base within
-	the residue the residual pass can move, and a strictly larger taxable base
-	must never carry a strictly smaller tax. A split like taxable 951 + tax 48
-	next to taxable 953 + tax 47 violates both.
+
+def check_coupling(doc, tax_precision):
+	"""Return the coupling faults of the document (empty list when consistent).
+
+	The check is aggregate per *base group*. Rows that share a taxable base have
+	their rounding residual spread across the group, so a line may legitimately
+	carry the extra minor unit on one row and one fewer on the next. What must
+	never happen is a strictly larger base ending up with a strictly smaller
+	*total* tax over the group, or a line whose total tax ignores its base
+	altogether. A single-row group (the usual cascading ``On Previous Row *``
+	case) degrades to the old per-row check.
 	"""
-	if tax.charge_type not in COUPLED_CHARGE_TYPES:
-		return []
-
 	scale = 10 ** max(tax_precision, 0)
 	step = 1 / scale
-	sign = _coupling_sign(tax)
-	rate = flt(tax.rate) / 100 * sign
-
-	lines = []
-	for rec in ref_items:
-		taxable = flt(rec.get("taxable_amount"))
-		amount = flt(rec.get("amount"))
-		lines.append((taxable, amount, flt(taxable * rate)))
-
-	# Large residuals are handed out as whole rounds to every line, so the
-	# tolerance has to grow with them instead of assuming a single unit.
-	floor_sum = sum(math.floor(exact * scale) / scale for _, _, exact in lines)
-	target = flt(signed_tax_amount_for_total(doc, tax, tax.tax_amount), tax_precision)
-	rounds = abs(int(round((target - floor_sum) * scale))) // max(len(lines), 1)
-	tolerance = step * (rounds + 1) + step / 2
 
 	faults = []
-	for taxable, amount, exact in lines:
-		if abs(amount - exact) > tolerance:
-			faults.append(
-				f"taxable {taxable} carries {amount} instead of {flt(exact, tax_precision)}"
-			)
+	for taxes in _coupled_base_groups(doc).values():
+		sign = _coupling_sign(taxes[0])
 
-	for small_taxable, small_amount, _ in lines:
-		for large_taxable, large_amount, _ in lines:
-			inverted = sign * large_amount < sign * small_amount
-			if large_taxable > small_taxable + step / 2 and inverted:
+		# Per line: base and summed allocated amount across the group.
+		lines = {}
+		for tax in taxes:
+			for rec in doc._item_wise_tax_details:
+				if rec.get("tax") is not tax:
+					continue
+				item_key = _item_key(rec.get("item"))
+				entry = lines.setdefault(item_key, [flt(rec.get("taxable_amount")), 0.0])
+				entry[0] = flt(rec.get("taxable_amount"))
+				entry[1] = flt(entry[1] + flt(rec.get("amount")))
+
+		# The exact share of a line is the group's rounded tax prorated by base,
+		# matching what `couple_floors_to_allocated_base` allocated.
+		target = flt(
+			sum(signed_tax_amount_for_total(doc, tax, tax.tax_amount) for tax in taxes),
+			tax_precision,
+		)
+		total_base = sum(flt(base) for base, _ in lines.values())
+
+		def exact_for(base):
+			return (target * flt(base) / total_base) if total_base else 0.0
+
+		# Large residuals are handed out as whole rounds to every line, so the
+		# tolerance has to grow with them instead of assuming a single unit.
+		floor_sum = sum(math.floor(exact_for(base) * scale) / scale for base, _ in lines.values())
+		rounds = abs(round((target - floor_sum) * scale)) // max(len(lines), 1)
+		tolerance = step * (rounds + 1) + step / 2
+
+		for base, allocated in lines.values():
+			exact = exact_for(base)
+			if abs(flt(allocated) - flt(exact)) > tolerance:
 				faults.append(
-					f"larger taxable {large_taxable} carries {large_amount} while "
-					f"smaller taxable {small_taxable} carries {small_amount}"
+					f"taxable {base} carries {allocated} instead of {flt(exact, tax_precision)}"
 				)
+
+		ordered = list(lines.values())
+		for small_base, small_amount in ordered:
+			for large_base, large_amount in ordered:
+				inverted = sign * flt(large_amount) < sign * flt(small_amount)
+				if flt(large_base) > flt(small_base) + step / 2 and inverted:
+					faults.append(
+						f"larger taxable {large_base} carries total {large_amount} while "
+						f"smaller taxable {small_base} carries {small_amount}"
+					)
 
 	return faults
 
@@ -438,7 +535,6 @@ def verify_item_wise_allocation(doc):
 	"""
 	tax_precision = get_tax_rounding_precision(doc)
 	mismatches = []
-	coupling_faults = []
 
 	for tax in doc.taxes:
 		if not is_transaction_base(doc, tax):
@@ -454,9 +550,6 @@ def verify_item_wise_allocation(doc):
 		if abs(allocated - expected) > (1 / (10 ** max(tax_precision, 0))) / 2:
 			mismatches.append((tax.idx, expected, allocated))
 
-		for fault in check_coupling(doc, tax, ref_items, tax_precision):
-			coupling_faults.append(f"row {tax.idx}: {fault}")
-
 	if mismatches:
 		frappe.throw(
 			"Transaction Base Tax could not distribute row amounts to line items "
@@ -465,6 +558,7 @@ def verify_item_wise_allocation(doc):
 			)
 		)
 
+	coupling_faults = check_coupling(doc, tax_precision)
 	if coupling_faults:
 		frappe.throw(
 			"Transaction Base Tax produced an item-wise breakup that does not follow "

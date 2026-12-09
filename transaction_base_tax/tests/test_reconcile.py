@@ -22,7 +22,6 @@ class BaseCurrencyReconcileTest(IntegrationTestCase):
 		self.accounts = get_tax_accounts(2)
 
 	def make(self, **kwargs):
-		kwargs.setdefault("reconcile_base_currency_rows", 1)
 		with settings(**kwargs):
 			doc = make_invoice(
 				[tax_row(rate=5.0, account=self.accounts[0])],
@@ -100,7 +99,7 @@ class BaseCurrencyReconcileTest(IntegrationTestCase):
 		)
 
 	def test_two_rows_reconcile_independently(self):
-		with settings(reconcile_base_currency_rows=1):
+		with settings():
 			doc = make_invoice(
 				[
 					tax_row(rate=5.0, account=self.accounts[0]),
@@ -114,13 +113,3 @@ class BaseCurrencyReconcileTest(IntegrationTestCase):
 			flt(sum(flt(tax.base_tax_amount) for tax in doc.taxes), 2),
 			flt(doc.base_total_taxes_and_charges, 2),
 		)
-
-	def test_disabling_the_setting_leaves_the_base_columns_to_erpnext(self):
-		with settings(reconcile_base_currency_rows=0):
-			doc = make_invoice(
-				[tax_row(rate=5.0, account=self.accounts[0])],
-				currency=FOREIGN_CURRENCY,
-				conversion_rate=CONVERSION_RATE,
-			)
-
-		self.assertFalse(hasattr(doc.items[0], "base_net_amount_remainder"))

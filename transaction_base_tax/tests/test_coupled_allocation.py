@@ -14,13 +14,15 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
 from transaction_base_tax.taxes.items import verify_item_wise_allocation
-from transaction_base_tax.taxes.policies import (
-	POLICY_ABSORB_IN_NET,
-	POLICY_ABSORB_IN_ROUNDING,
-	POLICY_ROUND_TAX,
-)
 
-from .utils import assert_invariants, item_wise, make_invoice, settings, tax_row
+from .utils import (
+	assert_invariants,
+	get_tax_accounts,
+	item_wise,
+	make_invoice,
+	settings,
+	tax_row,
+)
 
 # The two lines of the reported invoice: 999 and 1000 gross, 5% inclusive.
 REPORTED_AMOUNTS = (999, 1000)
@@ -62,17 +64,16 @@ class CoupledSplitTest(IntegrationTestCase):
 		assert_follows_the_base(self, doc, doc.taxes[0])
 		assert_invariants(self, doc)
 
-	def test_the_split_follows_the_base_in_every_net_total_policy(self):
-		for policy in (POLICY_ROUND_TAX, POLICY_ABSORB_IN_NET, POLICY_ABSORB_IN_ROUNDING):
-			with self.subTest(policy=policy), settings(net_total_policy=policy):
-				doc = make_invoice(
-					[tax_row(rate=5.0, included_in_print_rate=1)],
-					amounts=REPORTED_AMOUNTS,
-				)
+	def test_the_split_follows_the_base(self):
+		with settings():
+			doc = make_invoice(
+				[tax_row(rate=5.0, included_in_print_rate=1)],
+				amounts=REPORTED_AMOUNTS,
+			)
 
-				assert_follows_the_base(self, doc, doc.taxes[0])
-				assert_invariants(self, doc)
-				verify_item_wise_allocation(doc)
+			assert_follows_the_base(self, doc, doc.taxes[0])
+			assert_invariants(self, doc)
+			verify_item_wise_allocation(doc)
 
 	def test_a_larger_line_never_pays_less_tax_on_robust_amounts(self):
 		for amounts in ((999, 1000), (1000, 999), (333, 667), (1001, 999), (7, 13, 990)):
@@ -142,3 +143,54 @@ class CouplingGuardTest(IntegrationTestCase):
 
 			with self.assertRaises(frappe.ValidationError):
 				verify_item_wise_allocation(doc)
+
+
+class MultipleInclusiveTaxTest(IntegrationTestCase):
+	"""5% + 5% inclusive is a single tax split across two rows.
+
+	Both rows used to hand their extra minor unit to the same line, so on the
+	999 / 1000 invoice the 1000 line printed 909 + 46 + 46 = 1001 while the 999
+	line printed 908 + 45 + 45 = 998. The residual has to be shared across the
+	rows so each line keeps the gross total the user entered.
+	"""
+
+	def two_inclusive_rows(self, amounts=(1000, 999)):
+		accounts = get_tax_accounts(2)
+		with settings():
+			return make_invoice(
+				[
+					tax_row(rate=5.0, included_in_print_rate=1, account=accounts[0], description="VAT"),
+					tax_row(rate=5.0, included_in_print_rate=1, account=accounts[1], description="Levy"),
+				],
+				amounts=amounts,
+			)
+
+	def test_each_line_keeps_its_gross_total(self):
+		doc = self.two_inclusive_rows()
+
+		self.assertEqual(flt(doc.net_total, 2), 1817.0)
+		self.assertEqual([flt(t.tax_amount, 2) for t in doc.taxes], [91.0, 91.0])
+
+		# Each row still ties back to its own amount.
+		for tax in doc.taxes:
+			allocated = flt(sum(flt(rec.amount) for rec in item_wise(doc, tax)), 2)
+			self.assertEqual(allocated, flt(tax.tax_amount, 2))
+
+		# The line total (net + every tax on that line) must be the entered amount.
+		for item in doc.items:
+			line_tax = flt(
+				sum(flt(rec.amount) for rec in doc._item_wise_tax_details if rec.item is item),
+				2,
+			)
+			self.assertEqual(flt(item.net_amount) + line_tax, flt(item.amount))
+
+		assert_invariants(self, doc)
+		verify_item_wise_allocation(doc)
+
+	def test_the_residual_is_spread_not_stacked(self):
+		doc = self.two_inclusive_rows()
+		first, second = doc.taxes
+
+		# The extra unit alternates: line 1 wins it on row 1, line 2 on row 2.
+		self.assertEqual([flt(rec.amount) for rec in item_wise(doc, first)], [46.0, 45.0])
+		self.assertEqual([flt(rec.amount) for rec in item_wise(doc, second)], [45.0, 46.0])

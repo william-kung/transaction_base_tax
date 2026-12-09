@@ -12,7 +12,7 @@ from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
 from transaction_base_tax.taxes.engine import apply_transaction_base, get_applied_policy, should_process
-from transaction_base_tax.taxes.policies import ITEM_BASE, POLICY_ABSORB_IN_NET, POLICY_ROUND_TAX
+from transaction_base_tax.taxes.policies import POLICY_ABSORB_IN_NET
 
 from .utils import (
 	assert_invariants,
@@ -63,28 +63,10 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 		taxables = [flt(rec.taxable_amount, 2) for rec in item_wise(doc, doc.taxes[0])]
 		self.assertEqual([round(value, 2) for value in taxables], [33.33, 33.33, 33.33])
 
-	def test_item_base_rows_are_left_to_erpnext(self):
+	# --- net total ---------------------------------------------------------
+
+	def test_net_total_absorbs_the_residual_so_the_grand_total_ties_out(self):
 		with settings():
-			doc = make_invoice([tax_row(ITEM_BASE, account=self.accounts[0])])
-
-		# An all-item-base table is not a transaction-base document at all.
-		self.assertFalse(should_process(doc))
-		self.assertIsNone(get_applied_policy(doc))
-		self.assertEqual(flt(doc.taxes[0].tax_amount, 2), 5.0)
-		self.assertEqual(flt(doc.grand_total, 2), 104.99)
-
-	# --- net total policies ------------------------------------------------
-
-	def test_round_tax_only_keeps_the_net_total(self):
-		with settings(net_total_policy=POLICY_ROUND_TAX):
-			doc = make_invoice([tax_row(account=self.accounts[0])])
-
-		self.assertEqual(get_applied_policy(doc), POLICY_ROUND_TAX)
-		self.assertEqual(flt(doc.net_total, 2), 99.99)
-		assert_invariants(self, doc)
-
-	def test_absorb_in_net_total_re_derives_the_net_total(self):
-		with settings(net_total_policy=POLICY_ABSORB_IN_NET):
 			doc = make_invoice([tax_row(account=self.accounts[0])])
 
 		self.assertEqual(get_applied_policy(doc), POLICY_ABSORB_IN_NET)
@@ -95,21 +77,6 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 		# the pass must not overwrite it with a transaction-base residual.
 		self.assertEqual(flt(doc.rounding_adjustment, 2), 0.01)
 		self.assertEqual(flt(doc.rounded_total, 2), 105.0)
-		assert_invariants(self, doc)
-
-	def test_absorb_in_net_total_degrades_when_an_item_base_row_is_present(self):
-		with settings(net_total_policy=POLICY_ABSORB_IN_NET):
-			doc = make_invoice(
-				[
-					tax_row(ITEM_BASE, rate=10.0, account=self.accounts[0]),
-					tax_row(rate=5.0, account=self.accounts[1]),
-				]
-			)
-
-		# Re-deriving the net would leave the item-base row computed against the
-		# old net total, so the policy silently falls back.
-		self.assertEqual(get_applied_policy(doc), POLICY_ROUND_TAX)
-		self.assertEqual(flt(doc.net_total, 2), 99.99)
 		assert_invariants(self, doc)
 
 	# --- inclusive tax -----------------------------------------------------
@@ -158,8 +125,10 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 		self.assertEqual(flt(doc.grand_total, 2), 204.99)
 		assert_invariants(self, doc)
 
-	def test_actual_rows_are_moved_to_the_end_when_configured(self):
-		with settings(move_actual_rows_to_end=1):
+	def test_actual_rows_are_moved_to_the_end(self):
+		# The fixed behaviour always lifts `Actual` rows after the percentage rows
+		# so an inclusive tax applies to the net first.
+		with settings():
 			doc = make_invoice(
 				[
 					tax_row(charge_type="Actual", rate=0, tax_amount=100.0, account=self.accounts[1]),
@@ -192,7 +161,7 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 	# --- determinism -------------------------------------------------------
 
 	def test_running_the_pass_twice_changes_nothing(self):
-		with settings(net_total_policy=POLICY_ABSORB_IN_NET):
+		with settings():
 			doc = make_invoice([tax_row(account=self.accounts[0])])
 			before = summarize(doc)
 
@@ -211,24 +180,19 @@ class TransactionBaseEngineTest(IntegrationTestCase):
 		self.assertEqual(flt(doc.total_taxes_and_charges, 2), -5.0)
 		assert_invariants(self, doc)
 
-	# --- disabled install --------------------------------------------------
+	# --- applicability -----------------------------------------------------
 
-	def test_disabled_app_reproduces_item_base_behaviour(self):
+	def test_disabled_app_is_inert(self):
 		with settings(enabled=0):
-			disabled = make_invoice([tax_row(account=self.accounts[0])])
-			self.assertFalse(should_process(disabled))
+			doc = make_invoice([tax_row(account=self.accounts[0])], calculate=False)
+			self.assertFalse(should_process(doc))
 
-		with settings(default_calculation_base=ITEM_BASE):
-			item_base = make_invoice([tax_row(ITEM_BASE, account=self.accounts[0])])
+		with settings(enabled=1):
+			doc = make_invoice([tax_row(account=self.accounts[0])], calculate=False)
+			self.assertTrue(should_process(doc))
 
-		self.assertEqual(summarize(disabled), summarize(item_base))
-		assert_invariants(self, disabled)
-
-	def test_single_line_invoice_is_skipped_when_configured(self):
-		with settings(skip_single_item_and_tax_row=1):
+	def test_single_line_with_one_tax_row_is_skipped(self):
+		with settings():
 			doc = make_invoice([tax_row(account=self.accounts[0])], amounts=(100,), calculate=False)
 			self.assertFalse(should_process(doc))
 
-		with settings(skip_single_item_and_tax_row=0):
-			doc = make_invoice([tax_row(account=self.accounts[0])], amounts=(100,), calculate=False)
-			self.assertTrue(should_process(doc))

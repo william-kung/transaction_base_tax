@@ -42,13 +42,10 @@ def should_process(doc):
 		# POS consolidates into a Sales Invoice which carries the tax table.
 		return False
 
-	if not policies.is_applicable_doctype(doc):
+	if not policies.get_settings().enabled:
 		return False
 
 	if not doc.get("taxes") or not doc.get("items"):
-		return False
-
-	if not policies.has_transaction_base_rows(doc):
 		return False
 
 	# Nothing to normalize when every row is a fixed ``Actual`` charge: ERPNext
@@ -56,8 +53,8 @@ def should_process(doc):
 	if all(tax.charge_type == "Actual" for tax in doc.taxes):
 		return False
 
-	settings = policies.get_settings()
-	if settings.skip_single_item_and_tax_row and len(doc.taxes) < 2 and len(doc.items) < 2:
+	# A single line with a single tax row cannot differ meaningfully.
+	if len(doc.taxes) < 2 and len(doc.items) < 2:
 		return False
 
 	return True

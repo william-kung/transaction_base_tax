@@ -6,7 +6,7 @@
 The buying path is worth its own module because it diverges from selling in
 exactly the way this app is fragile: ``Deduct`` rows (withholding, NHI style
 deductions) invert the sign of the tax total, and a mistake there is invisible
-until the GL is reconciled. ``extend_doctype_class`` is also only proven when a
+until the GL is reconciled. The regional override is also only proven when a
 genuine Purchase Invoice is inserted, so this module saves one. Sites without a
 usable chart of accounts skip rather than fail.
 """
@@ -16,8 +16,6 @@ import unittest
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
-
-from transaction_base_tax.taxes.policies import TRANSACTION_BASE
 
 from .utils import assert_invariants, get_company, get_tax_accounts, settings, summarize, tax_row
 
@@ -96,7 +94,7 @@ class TransactionBasePurchaseInvoiceTest(IntegrationTestCase):
 		_ensure_supplier()
 		_ensure_item()
 
-	def build(self, base=TRANSACTION_BASE, taxes=None):
+	def build(self, taxes=None):
 		doc = frappe.new_doc("Purchase Invoice")
 		doc.company = self.company
 		doc.supplier = SUPPLIER
@@ -120,7 +118,7 @@ class TransactionBasePurchaseInvoiceTest(IntegrationTestCase):
 				},
 			)
 
-		for tax in taxes or [tax_row(base, rate=5.0, account=get_tax_accounts(1)[0])]:
+		for tax in taxes or [tax_row(rate=5.0, account=get_tax_accounts(1)[0])]:
 			doc.append("taxes", tax)
 
 		return doc
@@ -154,15 +152,14 @@ class TransactionBasePurchaseInvoiceTest(IntegrationTestCase):
 			doc.reload()
 			self.assertEqual(summarize(doc), before)
 
-	def test_item_base_row_is_unaffected_by_the_app(self):
-		with settings():
-			doc = self.build(base="Item Base")
+	def test_a_disabled_install_leaves_the_invoice_alone(self):
+		with settings(enabled=0):
+			doc = self.build()
 			doc.insert()
 			self.addCleanup(frappe.delete_doc, "Purchase Invoice", doc.name, force=True)
 
 		self.assertEqual(flt(doc.taxes[0].tax_amount, 2), 5.0)
 		self.assertEqual(flt(doc.grand_total, 2), 104.99)
-		assert_invariants(self, doc)
 
 	def test_a_withholding_row_is_subtracted_from_the_grand_total(self):
 		# A buying document nets a `Deduct` row off the payable. ERPNext only

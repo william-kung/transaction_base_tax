@@ -10,7 +10,7 @@ from frappe import cint
 from frappe.utils import flt
 
 from transaction_base_tax.taxes.currency import get_tax_rounding_precision
-from transaction_base_tax.taxes.policies import get_settings, is_transaction_base
+from transaction_base_tax.taxes.policies import NET_TOTAL_SEARCH_WINDOW, is_transaction_base
 
 PURCHASE_DOCTYPES = (
 	"Purchase Order",
@@ -214,7 +214,7 @@ def choose_optimized_net_total(doc, base_exact_net_total):
 	Secondary objective: stay closest to the algebraic inclusive solve.
 	Final tie-break: prefer the higher net total.
 	"""
-	window = cint(get_settings().net_total_search_window) or 5
+	window = NET_TOTAL_SEARCH_WINDOW
 	net_precision = cint(doc.precision("net_total"))
 	base_net_total = flt(base_exact_net_total, net_precision)
 
@@ -238,7 +238,7 @@ def choose_optimized_net_total(doc, base_exact_net_total):
 
 	candidates = []
 	seen = set()
-	base_int = int(round(base_net_total))
+	base_int = round(base_net_total)
 
 	for offset in range(-window, window + 1):
 		candidate = max(0, base_int + offset)

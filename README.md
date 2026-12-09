@@ -3,10 +3,13 @@
 Optional **transaction-level** tax calculation for ERPNext: the tax is computed
 once on the document's taxable total and then distributed back to the line items
 with a deterministic largest-remainder allocator, so the item-wise breakup always
-adds up to the tax row exactly.
+adds up to the tax row exactly and each line keeps the gross total it was entered
+with.
 
-Line-item ("item base") tax is still the default. Nothing changes until you
-switch it on.
+The app plugs into ERPNext's **regional override** hooks (registered by the
+consuming app — see [Activating in your own app](#activating-in-your-own-app)),
+so it covers every doctype that renders the itemised tax breakup — no doctype list
+to maintain. It does nothing until you switch it on.
 
 ## Why
 
@@ -18,12 +21,22 @@ explain, and the printed item-wise breakup no longer matches the tax row.
 
 Transaction-base tax inverts the order:
 
-1. Compute each tax row once, on the transaction taxable total.
-2. Floor the row amount to the currency precision per item.
-3. Hand out the remaining minor units by largest remainder.
+1. Compute each tax row once, on the transaction taxable total
+   (`tax = round(net × rate)`).
+2. Prorate that rounded amount across the lines by their share of the tax base:
+   a line's exact share is `tax × line_base / total_base`. A line's own
+   `base × rate` is never used, so the split cannot drift from the row total.
+3. Floor every share and hand out the remaining minor units by largest
+   remainder.
 
 The result is a tax row whose amount is exactly `round(net × rate)` and an
-item-wise split that provably sums back to it.
+item-wise split that provably sums back to it, with each line's net + tax equal
+to the amount that was entered.
+
+Any residual the rounding leaves between the itemised aggregate and the gross
+(for example, several inclusive taxes on one document) is absorbed by the net
+total where possible and otherwise posted to the default **Round Off** account as
+`rounding_adjustment`, exactly as ERPNext already knows how to do.
 
 ## Installation
 
@@ -34,75 +47,79 @@ bench --site <site> install-app transaction_base_tax
 ```
 
 The app installs **disabled**. Open *Transaction Base Tax Settings* and tick
-**Enabled** when you are ready.
+**Enabled** when you are ready — that is the only setting.
 
-Seeding never re-profiles an enabled site: `after_install` writes the shipped
-defaults once, `after_migrate` only creates the settings row if it is missing,
-and `seed_settings(overwrite=True)` refuses to touch a profile that has moved
-away from the defaults unless `force=True` is also passed.
+Seeding never re-enables a site that was turned off on purpose: `after_install`
+writes the shipped default once, `after_migrate` only creates the settings row if
+it is missing, and `seed_settings(overwrite=True)` refuses to touch a settings row
+that is already enabled unless `force=True` is passed.
 
-## Choosing a base per tax row
+## Behaviour
 
-Every row of *Sales Taxes and Charges* gains a **Tax Calculation Base** selector:
+Once **Enabled** is ticked, every tax row is transaction-base; there is no per-row
+selector to configure. The rest of the pass is fixed Taiwan behaviour:
 
-| Value | Behaviour |
+| Behaviour | Value |
 | --- | --- |
-| *(blank)* | Inherits **Default Tax Calculation Base** from the settings |
-| Item Base | Stock ERPNext: tax per line, summed |
-| Transaction Base | Tax once on the taxable total, distributed to lines |
-
-Blank by default, so existing tax templates keep working untouched. Set the site
-default to *Transaction Base* to reinterpret all of them at once without a data
-migration — or select rows individually.
+| Tax computation | Once on the taxable total, then prorated to the lines with largest remainder |
+| Residual | Absorbed into the net total where possible; the remainder goes to *Rounding Adjustment* (the Round Off account) |
+| `Actual` rows | Moved after the percentage rows so an inclusive tax applies to the net first |
+| Company-currency columns | Re-cut so foreign-currency documents post balanced GL entries |
+| Single item + single tax row | Skipped — the two bases cannot differ meaningfully |
 
 ## Settings
 
 | Setting | Purpose |
 | --- | --- |
 | **Enabled** | Master switch. Disabled = stock ERPNext, byte for byte. |
-| **Default Tax Calculation Base** | Applied to rows whose selector is blank. |
-| **Net Total Policy** | What to do with the residual, see below. |
-| **Net Total Search Window** | Search range for the net-total optimiser. |
-| **Move Actual Rows To The End** | Reorders fixed `Actual` rows (withholding, NHI) after the percentage rows so an inclusive tax applies to the net first. |
-| **Reconcile Base Currency Rows** | Re-cuts the company-currency columns so foreign-currency documents post balanced GL entries. |
-| **Skip Single Item And Tax Row** | Bypass documents with one item and one tax row, where both bases agree. |
-| **Applicable Document Types** | Which doctypes take part. Empty falls back to `Sales Invoice` + `Purchase Invoice`. |
-| **Enable Debug Logging** | Logs every pass to the `transaction_base_tax` logger. |
 
-### Net Total Policy
-
-* **Round Tax Only** — the tax row is rounded on the transaction total and the
-  grand total may carry a fraction. The difference against the original grand
-  total is recorded in *Rounding Adjustment*.
-* **Absorb In Net Total** — the net total absorbs the difference over a small
-  search window so the grand total stays exactly as entered and
-  *Rounding Adjustment* comes out as zero. This is the tightest option and the
-  one large-scale deployments use.
-* **Absorb In Rounding Adjustment** — leave the net total alone and post the
-  difference to the Round Off account.
-
-`Absorb In Net Total` and `Absorb In Rounding Adjustment` silently degrade to
-`Round Tax Only` when an *Item Base* percentage row shares the table: that row
-was already computed against the original net total, so re-deriving the net
-would leave it stale.
+Nothing else is configurable. If a per-row **Item Base / Transaction Base**
+selector is needed later, the seam is `taxes/policies.py::is_transaction_base`,
+which currently returns `True` for every row.
 
 ## How it hooks in
 
 No Frappe or ERPNext file is modified.
 
-* `extend_doctype_class` — a mixin on `Sales Invoice` and `Purchase Invoice`
-  overrides `calculate_taxes_and_totals()` and swaps in a subclass of ERPNext's
-  `calculate_taxes_and_totals`.
-* That subclass overrides **only** `calculate()` — the pass runs at its tail,
-  after `calculate_totals()`, so `grand_total` stays stable while the net total
-  and tax rows are re-cut underneath it. Every downstream totals, GL and
-  payment-schedule calculation is untouched.
-* A custom field on `Sales Taxes and Charges` carries the per-row switch, and a
-  `doctype_js` form script promotes it to a grid column on both invoicing forms.
-* A `Single` doctype holds the site settings.
+* The app **ships** the regional-override functions in
+  `overrides/taxes_and_totals.py`: `update_itemised_tax_data` and
+  `get_itemised_tax_breakup_data`. ERPNext calls both at the tail of
+  `calculate()` (while rendering `other_charges_calculation`), after
+  `calculate_totals()` has already derived `grand_total`. Because they are the
+  generic itemised-breakup path, every doctype that renders the breakup is
+  covered without hard-coding a doctype list.
+* They delegate to `taxes/engine.py::apply_transaction_base`, a pure function of
+  the items and tax rates that is idempotent — running it from both hooks, or
+  several times per request, yields the same numbers.
+* A `Single` doctype holds the one setting.
 
-When the settings are disabled, or no row opts in, the mixin delegates straight
-to the stock ERPNext implementation.
+The app does **not** register these hooks itself; it is a country-neutral engine.
+A consuming app decides when to activate it by pointing its own
+`regional_overrides` at them (see below). When the setting is disabled,
+`apply_transaction_base` returns immediately and the hooks are a transparent
+passthrough to ERPNext's own aggregation.
+
+## Activating in your own app
+
+`transaction_base_tax` is inert until an app registers its override functions for
+the region those companies live in. In your app's `hooks.py`:
+
+```python
+regional_overrides = {
+    "Taiwan": {
+        "erpnext.controllers.taxes_and_totals.update_itemised_tax_data": (
+            "transaction_base_tax.overrides.taxes_and_totals.update_itemised_tax_data"
+        ),
+        "erpnext.controllers.taxes_and_totals.get_itemised_tax_breakup_data": (
+            "transaction_base_tax.overrides.taxes_and_totals.get_itemised_tax_breakup_data"
+        ),
+    }
+}
+```
+
+Use the region name ERPNext resolves from the company's `country`. Then tick
+**Enabled** in *Transaction Base Tax Settings*. `taiwan_localization` already does
+this for the Taiwan region.
 
 ## ERPNext behaviours worth knowing
 
@@ -137,29 +154,34 @@ not bugs in this app, and several of them are pinned by tests.
 * **`base_tax_amount` is stored unsigned.** The `Deduct` sign lives in the
   running `base_total` chain and in the GL, not in the row amount, so the
   largest-remainder allocation is always done against the positive sum.
-* **Blank tax templates are inherited, not copied.** A blank
-  `custom_tax_calculation_base` follows the site default at calculation time, so
-  flipping the default reinterprets existing templates with no data migration —
-  and flipping it back is equally instant.
 * **The item-wise breakup is printed, so it has to follow each line's base.**
-  `other_charges_calculation` is rendered *before* the pass re-cuts the rows, so
-  the calculator rebuilds it afterwards, and the tax of a line is derived from
-  the taxable amount that line was allocated (`round(taxable × rate)`, with the
-  residual minor unit going to the largest remainder). Two independent
-  largest-remainder passes would let a larger base carry a smaller tax —
-  taxable 951 + tax 48 next to taxable 953 + tax 47 — while the columns still
-  added up to the row total. `verify_item_wise_allocation()` now rejects that
-  shape instead of printing it.
+  `other_charges_calculation` is rendered inside `get_itemised_tax_breakup_data`,
+  which is exactly where the regional override runs — so the printed table is
+  built from the corrected `_item_wise_tax_details`. A line's tax is the row tax
+  prorated by that line's taxable base (`tax × base / total_base`), with the
+  residual minor unit going to the largest remainder.
+  `verify_item_wise_allocation()` rejects a breakup where a larger base carries a
+  smaller *total* tax.
+* **Multiple inclusive taxes share one residual, not one per row.** A table with
+  two inclusive `On Net Total` rows (e.g. 5% + 5%) is one tax split across rows.
+  Allocating each row's minor unit independently stacks both extras on the same
+  line, so on a 1000 / 999 invoice the 1000 line came out as
+  `909 + 46 + 46 = 1001` and the 999 line as `908 + 45 + 45 = 998`. The
+  allocator now carries each line's rounding debt into the next row of the same
+  base group, so the extra units alternate (`46/45` then `45/46`) and every line
+  keeps the gross total that was entered. Coupling is verified per base group,
+  not per row, for the same reason: the per-line split may legitimately swing by
+  one unit between rows, but a larger base must never end up with a smaller
+  *total* tax.
 
 ## Layout
 
 ```
 transaction_base_tax/
 ├── overrides/
-│   ├── sales_invoice.py      # TransactionBaseMixin, wired onto both invoicing doctypes
-│   └── tax_calculator.py     # ERPNext calculator subclass
+│   └── taxes_and_totals.py   # regional override: update_itemised_tax_data + get_itemised_tax_breakup_data
 ├── setup/
-│   ├── custom_fields.py      # per-row switch
+│   ├── custom_fields.py      # extension point (empty today; the future per-row selector lives here)
 │   └── install.py            # after_install / after_migrate
 ├── taxes/
 │   ├── currency.py           # currency-precision helpers
@@ -175,9 +197,9 @@ transaction_base_tax/
     ├── test_distribution.py  # allocator in isolation
     ├── test_engine.py        # whole-document pass
     ├── test_reconcile.py     # company-currency reconciliation
-    ├── test_policies.py      # settings, applicability
-    ├── test_hooks.py         # wiring reaches both doctypes
-    ├── test_install.py       # seeding never re-profiles a configured site
+    ├── test_policies.py      # settings + the per-row base seam
+    ├── test_hooks.py         # regional override registration
+    ├── test_install.py       # seeding only ever touches `enabled`
     ├── test_coupled_allocation.py  # a line's tax follows its own taxable base
     ├── test_sales_invoice.py # end-to-end, real Sales Invoice
     └── test_purchase_invoice.py  # end-to-end, real Purchase Invoice + withholding

@@ -1,11 +1,12 @@
 # Copyright (c) 2026, DotDotRead Limited and contributors
 # For license information, please see license.txt
 
-"""Wiring checks: the pass has to reach every doctype it claims to support.
+"""Wiring checks: the engine ships override functions but does not self-register.
 
-These are cheap guards against a typo in ``hooks.py`` — a missing
-``extend_doctype_class`` entry silently degrades to stock ERPNext, and a logo
-path that does not resolve leaves a broken tile on the apps screen.
+This app is a country-neutral engine. A consuming app wires it into ERPNext by
+registering the override functions in its own ``regional_overrides``; these
+guards pin that this app stays inert (registers no hooks of its own) while the
+functions it exports remain resolvable.
 """
 
 from pathlib import Path
@@ -13,35 +14,22 @@ from pathlib import Path
 import frappe
 from frappe.tests import IntegrationTestCase
 
-from transaction_base_tax.overrides.sales_invoice import TransactionBaseMixin
-
-INVOICING_DOCTYPES = ("Sales Invoice", "Purchase Invoice")
-DOCTYPE_JS = "public/js/tax_calculation_base.js"
+OVERRIDE_FUNCTIONS = ("update_itemised_tax_data", "get_itemised_tax_breakup_data")
+MODULE = "transaction_base_tax.overrides.taxes_and_totals"
 
 
 class HookWiringTest(IntegrationTestCase):
-	def test_both_invoicing_doctypes_get_the_calculator_mixin(self):
-		for doctype in INVOICING_DOCTYPES:
-			doc = frappe.new_doc(doctype)
-			self.assertIn(
-				TransactionBaseMixin,
-				type(doc).__mro__,
-				msg=f"{doctype} must be listed in extend_doctype_class",
-			)
+	def test_this_app_registers_no_regional_overrides(self):
+		# A consumer app picks the region; this app must stay inert.
+		self.assertFalse(frappe.get_hooks("regional_overrides", app_name="transaction_base_tax"))
 
-	def test_the_form_script_is_registered_for_both_invoicing_doctypes(self):
-		hooks = frappe.get_hooks("doctype_js") or {}
+	def test_the_override_functions_resolve(self):
+		for name in OVERRIDE_FUNCTIONS:
+			self.assertTrue(callable(frappe.get_attr(f"{MODULE}.{name}")))
 
-		for doctype in INVOICING_DOCTYPES:
-			paths = hooks.get(doctype) or []
-			if isinstance(paths, str):
-				paths = [paths]
-			self.assertIn(DOCTYPE_JS, paths, msg=f"{doctype} has no doctype_js entry")
-
-	def test_the_form_script_exists_where_the_asset_path_points(self):
-		script = Path(frappe.get_app_path("transaction_base_tax"), DOCTYPE_JS)
-
-		self.assertTrue(script.exists(), msg=f"{script} is missing, so the grid column never loads")
+	def test_the_doctype_extension_hook_is_gone(self):
+		# The regional override replaces the hard-coded doctype mixin entirely.
+		self.assertFalse(frappe.get_hooks("extend_doctype_class", app_name="transaction_base_tax"))
 
 	def test_the_apps_screen_logo_exists(self):
 		entry = next(

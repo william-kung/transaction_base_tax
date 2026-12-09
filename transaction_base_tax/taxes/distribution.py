@@ -82,7 +82,7 @@ def distribute_largest_remainder(
 		return
 
 	sum_floor = sum(flt(_get_value(rec, floor_field, 0)) for rec in ref_items)
-	units = int(round((flt(target_total) - sum_floor) * scale))
+	units = round((flt(target_total) - sum_floor) * scale)
 	if not units:
 		return
 

@@ -1,10 +1,10 @@
 # Copyright (c) 2026, DotDotRead Limited and contributors
 # For license information, please see license.txt
 
-"""End-to-end test through the real doctype controller.
+"""End-to-end test through the real controller and regional override.
 
-``extend_doctype_class`` only proves itself when a document is actually saved
-and validated, so this module inserts a genuine Sales Invoice. Sites without a
+The regional override only proves itself when a document is actually saved and
+validated, so this module inserts a genuine Sales Invoice. Sites without a
 usable chart of accounts skip rather than fail.
 """
 
@@ -13,8 +13,6 @@ import unittest
 import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
-
-from transaction_base_tax.taxes.policies import TRANSACTION_BASE
 
 from .utils import assert_invariants, get_company, get_tax_account, settings, summarize, tax_row
 
@@ -98,7 +96,7 @@ class TransactionBaseSalesInvoiceTest(IntegrationTestCase):
 		_ensure_customer()
 		_ensure_item(self.company, self.income_account)
 
-	def build(self, base=TRANSACTION_BASE):
+	def build(self):
 		doc = frappe.new_doc("Sales Invoice")
 		doc.company = self.company
 		doc.customer = CUSTOMER
@@ -120,7 +118,7 @@ class TransactionBaseSalesInvoiceTest(IntegrationTestCase):
 				},
 			)
 
-		doc.append("taxes", tax_row(base, rate=5.0, account=get_tax_account()))
+		doc.append("taxes", tax_row(rate=5.0, account=get_tax_account()))
 		return doc
 
 	def test_saved_invoice_keeps_transaction_base_totals(self):
@@ -152,12 +150,12 @@ class TransactionBaseSalesInvoiceTest(IntegrationTestCase):
 			doc.reload()
 			self.assertEqual(summarize(doc), before)
 
-	def test_item_base_row_is_unaffected_by_the_app(self):
-		with settings():
-			doc = self.build(base="Item Base")
+	def test_a_disabled_install_leaves_the_invoice_alone(self):
+		with settings(enabled=0):
+			doc = self.build()
 			doc.insert()
 			self.addCleanup(frappe.delete_doc, "Sales Invoice", doc.name, force=True)
 
+		# With the pass disabled ERPNext's own per-line result stands.
 		self.assertEqual(flt(doc.taxes[0].tax_amount, 2), 5.0)
 		self.assertEqual(flt(doc.grand_total, 2), 104.99)
-		assert_invariants(self, doc)

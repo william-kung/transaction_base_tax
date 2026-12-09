@@ -7,11 +7,12 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
+from transaction_base_tax.taxes.currency import get_tax_rounding_precision
 from transaction_base_tax.taxes.items import (
 	_item_key,
 	add_floor_and_remainders,
-	adjust_itemized_amount,
 	adjust_item_taxables,
+	adjust_itemized_amount,
 	ensure_item_wise_tax_details,
 	reset_state,
 	verify_item_wise_allocation,
@@ -71,6 +72,13 @@ class FloorAndRemainderTest(IntegrationTestCase):
 	def test_floor_plus_remainder_rebuilds_the_exact_amount(self):
 		multiplier = flt(self.doc.total) / flt(self.doc.net_total)
 		rate = flt(self.doc.taxes[0].rate) / 100
+		step = 1 / (10 ** get_tax_rounding_precision(self.doc))
+
+		# Re-annotate from the document-wide ratio: this is the item-base path
+		# (`base * rate`) that `adjust_itemized_amount` replaces for
+		# transaction-base rows.
+		reset_state(self.doc)
+		add_floor_and_remainders(self.doc)
 
 		for rec in self.records:
 			item_exact_net = flt(rec.item.amount) / multiplier
@@ -83,9 +91,11 @@ class FloorAndRemainderTest(IntegrationTestCase):
 				flt(rec.amount_floor, 2), rec.amount_floor, "the floor must be a currency amount"
 			)
 			self.assertGreaterEqual(rec.amount_remainder, 0.0)
-			self.assertLess(rec.amount_remainder, 0.01)
+			self.assertLess(rec.amount_remainder, step)
 
 	def test_annotations_come_from_ratios_not_from_rounded_amounts(self):
+		reset_state(self.doc)
+		add_floor_and_remainders(self.doc)
 		before = [(rec.amount_floor, rec.amount_remainder) for rec in self.records]
 
 		for rec in self.records:

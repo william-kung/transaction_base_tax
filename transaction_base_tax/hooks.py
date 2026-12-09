@@ -24,28 +24,19 @@ add_to_apps_screen = [
 # Includes in <head>
 # ------------------
 
-# include js in doctype views
-doctype_js = {
-	"Sales Invoice": "public/js/tax_calculation_base.js",
-	"Purchase Invoice": "public/js/tax_calculation_base.js",
-}
-
 # Installation
 # ------------
 
 after_install = "transaction_base_tax.setup.install.after_install"
 after_migrate = "transaction_base_tax.setup.install.after_migrate"
 
-# Extend DocType Class
-# ------------------------------
-#
-# Frappe composes these mixins on top of the doctype's own controller class, so
-# they coexist with other apps' `override_doctype_class` entries. Nothing in
-# ERPNext or Frappe is modified.
-extend_doctype_class = {
-	"Sales Invoice": "transaction_base_tax.overrides.sales_invoice.TransactionBaseMixin",
-	"Purchase Invoice": "transaction_base_tax.overrides.sales_invoice.TransactionBaseMixin",
-}
+# Regional Overrides
+# ------------------
+# This app is a country-neutral engine: it ships the regional-override functions
+# in `transaction_base_tax.overrides.taxes_and_totals` but does NOT register them
+# here. A consuming app activates it by pointing its own `regional_overrides` at
+# those functions for the region its companies live in (see the README).
+# `taiwan_localization` does this for the Taiwan region.
 
 # Automatically update python controller files with type annotations for this app.
 export_python_type_annotations = True

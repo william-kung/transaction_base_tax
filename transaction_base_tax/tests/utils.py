@@ -15,13 +15,8 @@ import frappe
 from frappe.utils import flt
 
 from transaction_base_tax.taxes.currency import get_tax_rounding_precision
+from transaction_base_tax.taxes.policies import SETTINGS_DOCTYPE, clear_cache
 from transaction_base_tax.taxes.rows import PURCHASE_DOCTYPES
-from transaction_base_tax.taxes.policies import (
-	POLICY_ROUND_TAX,
-	SETTINGS_DOCTYPE,
-	TRANSACTION_BASE,
-	clear_cache,
-)
 
 DEFAULT_ITEM_AMOUNTS = (33.33, 33.33, 33.33)
 
@@ -81,60 +76,16 @@ def get_tax_account():
 
 @contextlib.contextmanager
 def settings(**overrides):
-	"""Temporarily configure the app and restore the previous settings after."""
-	values = {
-		"enabled": 1,
-		"default_calculation_base": TRANSACTION_BASE,
-		"net_total_policy": POLICY_ROUND_TAX,
-		"net_total_search_window": 5,
-		"move_actual_rows_to_end": 0,
-		"reconcile_base_currency_rows": 0,
-		"skip_single_item_and_tax_row": 0,
-		"enable_debug": 0,
-	}
-	values.update(overrides)
-
-	snapshot = {field: frappe.db.get_single_value(SETTINGS_DOCTYPE, field) for field in values}
+	"""Temporarily toggle the single ``enabled`` setting and restore it after."""
+	previous = frappe.db.get_single_value(SETTINGS_DOCTYPE, "enabled")
+	enabled = overrides.get("enabled", 1)
 	try:
-		for field, value in values.items():
-			frappe.db.set_single_value(SETTINGS_DOCTYPE, field, value)
+		frappe.db.set_single_value(SETTINGS_DOCTYPE, "enabled", enabled)
 		clear_cache()
-		yield values
+		yield frappe._dict(enabled=enabled)
 	finally:
-		for field, value in snapshot.items():
-			frappe.db.set_single_value(SETTINGS_DOCTYPE, field, value)
+		frappe.db.set_single_value(SETTINGS_DOCTYPE, "enabled", previous)
 		clear_cache()
-
-
-@contextlib.contextmanager
-def applicable_document_types(*doctypes):
-	"""Temporarily restrict the pass to `doctypes`.
-
-	Clearing the table falls back to the settings default (``Sales Invoice``), so
-	doctypes outside `doctypes` are excluded either way.
-	"""
-	settings_doc = frappe.get_single(SETTINGS_DOCTYPE)
-	snapshot = [
-		{"document_type": row.document_type, "enabled": row.enabled}
-		for row in settings_doc.get("applicable_document_types") or []
-	]
-
-	def write(rows):
-		# Re-read first: a test inside the block may have saved the singleton, which
-		# would leave this stale instance with an outdated `modified`.
-		settings_doc.reload()
-		settings_doc.set("applicable_document_types", [])
-		for row in rows:
-			settings_doc.append("applicable_document_types", dict(row))
-		settings_doc.flags.ignore_permissions = True
-		settings_doc.save()
-		clear_cache()
-
-	try:
-		write([{"document_type": doctype, "enabled": 1} for doctype in doctypes])
-		yield
-	finally:
-		write(snapshot)
 
 
 @contextlib.contextmanager
@@ -151,7 +102,6 @@ def currency_fraction(currency, value):
 
 
 def tax_row(
-	base=TRANSACTION_BASE,
 	rate=5.0,
 	charge_type="On Net Total",
 	description=None,
@@ -163,7 +113,6 @@ def tax_row(
 		"account_head": account or get_tax_account(),
 		"rate": rate,
 		"description": description or f"{charge_type} {rate}",
-		"custom_tax_calculation_base": base,
 		# The ledger and the totals both ignore a tax row whose category is empty
 		# (`make_tax_gl_entries` only posts `Total` / `Valuation*` rows), so the
 		# fixtures mirror the field default instead of leaving it blank.

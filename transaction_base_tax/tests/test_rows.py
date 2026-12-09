@@ -7,7 +7,6 @@ import frappe
 from frappe.tests import IntegrationTestCase
 from frappe.utils import flt
 
-from transaction_base_tax.taxes.policies import ITEM_BASE, TRANSACTION_BASE
 from transaction_base_tax.taxes.rows import (
 	add_rounding_adjustment,
 	adjust_taxes,
@@ -240,7 +239,6 @@ class TotalChainTest(IntegrationTestCase):
 				"tax_amount": 50.0,
 				"account_head": doc.taxes[0].account_head,
 				"description": "Valuation",
-				"custom_tax_calculation_base": TRANSACTION_BASE,
 			},
 		)
 
@@ -248,14 +246,14 @@ class TotalChainTest(IntegrationTestCase):
 
 		self.assertEqual(flt(doc.total_taxes_and_charges, 2), 10.0)
 
-	def test_assessable_value_is_untouched_when_no_row_is_transaction_base(self):
-		with settings(default_calculation_base=ITEM_BASE):
-			doc = make_invoice([tax_row(ITEM_BASE, rate=5.0)])
-		before = (flt(doc.net_total, 2), flt(doc.taxes[0].tax_amount, 2))
+	def test_adjust_taxes_recomputes_the_row_from_the_net_total(self):
+		with settings():
+			doc = make_invoice([tax_row(rate=5.0)])
 
+		doc.taxes[0].tax_amount = 999.0
 		adjust_taxes(doc)
 
-		self.assertEqual((flt(doc.net_total, 2), flt(doc.taxes[0].tax_amount, 2)), before)
+		self.assertEqual(flt(doc.taxes[0].tax_amount, 2), 5.0)
 
 
 class RoundingAdjustmentTest(IntegrationTestCase):

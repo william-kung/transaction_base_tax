@@ -1,24 +1,30 @@
 # Transaction Base Tax
 
 Optional **transaction-level** tax calculation for ERPNext: the tax is computed
-once on the document's taxable total and then distributed back to the line items
+the document's taxable total and then distributed back to the line items
 with a deterministic largest-remainder allocator, so the item-wise breakup always
 adds up to the tax row exactly and each line keeps the gross total it was entered
 with.
 
-Also fix the itemized tax breakup allocation.
+This app also fix the uneven itemized tax breakup allocation by ERPNext.
 
 The app plugs into ERPNext's **regional override** hooks (registered by the
-consuming app — see [Activating in your own app](#activating-in-your-own-app)).
+consuming app — see [Installation](#installation)).
+
+## Who should install this app
+
+ERPNext users who run their business in country where VAT is on transaction base,
+especially when the currency does not have a minor unit (e.g. cents).
+
 
 ## Why
-
+ 
 ERPNext calculates VAT on item level, nonetheless some countries, e.g. Taiwan, 
-derive VAT on transaction level instead.  If the currency is without a minor unit such
-as TWD or JPY — the VAT caculated from transaction level can deviate from sum of
-VATs calculated from itemized level.
+derive VAT on transaction level instead.  If the currency has no minor unit (e.g. 
+only dollar but no cent) — the VAT caculated from transaction level can deviate from sum of
+VATs calculated from itemized level and cause unwanted rounding errors.
 
-Transaction-base tax inverts the order:
+This app extend ERPNext Transaction-base tax inverts the order:
 
 1. Compute each tax row once, on the transaction taxable total
    (`tax = round(net × rate)`).
@@ -39,6 +45,8 @@ total where possible and otherwise posted to the default **Round Off** account a
 
 ## Installation
 
+`transaction_base_tax` is inert until an app registers its override functions for the region those companies live in. In your app's `hooks.py`:
+
 ```bash
 cd frappe-bench
 bench get-app https://github.com/william-kung/transaction_base_tax
@@ -47,7 +55,7 @@ bench --site <site> install-app transaction_base_tax
 
 ```python
 
-# in hooks.py.  replace <country> with your country.
+# in your custom app's hooks.py, add reginal_override, and replace <country> with your country.
 regional_overrides = {
     "<country>": {
         "erpnext.controllers.taxes_and_totals.update_itemised_tax_data": (
@@ -74,18 +82,13 @@ No Frappe or ERPNext file is modified.
 * They delegate to `taxes/engine.py::apply_transaction_base`, a pure function of
   the items and tax rates that is idempotent — running it from both hooks, or
   several times per request, yields the same numbers.
-* A `Single` doctype holds the one setting.
+* A `Single` doctype holds the one setting: enabled or not.
 
 The app does **not** register these hooks itself; it is a country-neutral engine.
 A consuming app decides when to activate it by pointing its own
 `regional_overrides` at them (see below). When the setting is disabled,
 `apply_transaction_base` returns immediately and the hooks are a transparent
 passthrough to ERPNext's own aggregation.
-
-## Activating in your own app
-
-`transaction_base_tax` is inert until an app registers its override functions for the region those companies live in. In your app's `hooks.py`:
-
 
 ## ERPNext behaviours worth knowing
 

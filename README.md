@@ -1,36 +1,28 @@
 # Transaction Base Tax
 
-Optional **transaction-level** tax calculation for ERPNext: the tax is computed
-the document's taxable total and then distributed back to the line items
-with a deterministic largest-remainder allocator, so the item-wise breakup always
-adds up to the tax row exactly and each line keeps the gross total it was entered
-with.
-
-This app also fix the uneven itemized tax breakup allocation by ERPNext.
+This is an app extending any ERPNext regional compliance app, where the applicable 
+country's VAT is calculated on **transaction-level**.  Once installed and enabled, 
+VAT will be calculated on transaction level.  The tax amount will then be distributed 
+to items proportionately, with largest remainder method. It also fixes the uneven 
+itemized tax breakup allocation by ERPNext.
 
 The app plugs into ERPNext's **regional override** hooks (registered by the
-consuming app — see [Installation](#installation)).
-
-## Who should install this app
-
-ERPNext users who run their business in country where VAT is on transaction base,
-especially when the currency does not have a minor unit (e.g. cents).
+regional compliance app — see [Installation](#installation)).
 
 
 ## Why
  
-ERPNext calculates VAT on item level, nonetheless some countries, e.g. Taiwan, 
-derive VAT on transaction level instead.  If the currency has no minor unit (e.g. 
-only dollar but no cent) — the VAT caculated from transaction level can deviate from sum of
-VATs calculated from itemized level and cause unwanted rounding errors.
+ERPNext calculates VAT on item level.  Nonetheless in some countries, e.g. Taiwan, 
+VAT is derived from transaction level instead.  The VAT caculated from transaction 
+level can deviate from sum of VATs calculated from itemized level, which creates 
+unwanted rounding errors, especially when the currency has no minor unit (e.g. 
+only dollar but no cent) to absorb the roundings.
 
 This app extend ERPNext Transaction-base tax inverts the order:
 
 1. Compute each tax row once, on the transaction taxable total
    (`tax = round(net × rate)`).
-2. Prorate that rounded amount across the lines by their share of the tax base:
-   a line's exact share is `tax × line_base / total_base`. A line's own
-   `base × rate` is never used, so the split cannot drift from the row total.
+2. Prorate that rounded amount across the items by their share of the tax base.
 3. Floor every share and hand out the remaining minor units by largest
    remainder.
 
@@ -38,10 +30,6 @@ The result is a tax row whose amount is exactly `round(net × rate)` and an
 item-wise split that provably sums back to it, with each line's net + tax equal
 to the amount that was entered.
 
-Any residual the rounding leaves between the itemised aggregate and the gross
-(for example, several inclusive taxes on one document) is absorbed by the net
-total where possible and otherwise posted to the default **Round Off** account as
-`rounding_adjustment`, exactly as ERPNext already knows how to do.
 
 ## Installation
 

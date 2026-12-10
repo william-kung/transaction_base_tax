@@ -10,7 +10,7 @@
  "fields": [
   {
    "default": "1",
-   "description": "Master switch. When ticked, every tax row is computed once on the transaction total and distributed to the lines with largest remainder. When disabled the tax is left exactly as ERPNext computed it.",
+   "description": "When enabled, VAT will be calculated on transaction level.  The tax amount will then be distributed to items proportionately, with largest remainder method.  When disabled, the tax is calculated with ERPNext's defauilt methodology.",
    "fieldname": "enabled",
    "fieldtype": "Check",
    "label": "Enabled"
@@ -21,7 +21,7 @@
  "issingle": 1,
  "link_display_mode": "Search",
  "links": [],
- "modified": "2026-12-09 21:50:23.314652",
+ "modified": "2026-12-10 16:50:33.118738",
  "modified_by": "Administrator",
  "module": "Transaction Base Tax",
  "name": "Transaction Base Tax Settings",
